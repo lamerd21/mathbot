@@ -1,6 +1,6 @@
 # Architecture
 
-Mathbot serves one shared timetable. Each request loads the private config and creates a PDO connection through [bootstrap](../app/bootstrap.php). [AttendanceBot](../app/bot.php) handles updates, owner actions, scheduling and delivery. The optional transport closure lets tests capture outgoing requests without calling Telegram.
+Mathbot serves multiple isolated timetables. [AttendanceGroups](../app/groups.php) resolves membership, quotas, scheduling and student notices. Each request loads the private config and creates a PDO connection through [bootstrap](../app/bootstrap.php). [AttendanceBot](../app/bot.php) handles updates, owner actions, scheduling and delivery. The optional transport closure lets tests capture outgoing requests without calling Telegram.
 
 ```mermaid
 flowchart LR
@@ -17,13 +17,17 @@ flowchart LR
 
 ## Input and permissions
 
-The webhook verifies the Telegram secret header. The update handler accepts private conversations with matching chat and sender IDs. A named lock serializes changes. Within a transaction, `processed_updates` deduplicates Telegram update IDs, the sender's role is resolved and changes are written with queued replies. The owner and observer IDs come from configuration. Administrators obtain their role by redeeming a single-use invitation. The owner panel uses its own key, session and CSRF token.
+The webhook verifies the Telegram secret header. The update handler accepts private conversations with matching chat and sender IDs. A named lock serializes changes. Within a transaction, `processed_updates` deduplicates Telegram update IDs, the sender's role is resolved and changes are written with queued replies. The owner and observer IDs come from configuration. New admins create an isolated group at first login. Single-use panel invitations grant trusted administration of group 1. Configured observers can review all groups. The owner panel uses its own key, session and CSRF token.
+
+The selected group controls profile, timetable and history. Reminder callbacks use the session’s schedule and check membership independently of that selection. Every queued group delivery records its group and rechecks access before dispatch. Broadcasts require a matching single-use preview token and an active sender at delivery. Recipient eligibility is evaluated at confirmation and rechecked at dispatch.
 
 ## Storage
 
 | Tables | Purpose |
 | --- | --- |
-| users, settings | Profiles, conversation state, per-step deadlines and shared configuration |
+| users, settings | Profiles, conversation state, per-step deadlines and group-scoped settings |
+| class_groups, group_members | Independent groups, codes, membership and local profile corrections |
+| class_creations | Successful additions including reactivations, counted from Saturday midnight in Tehran |
 | schedule, sessions | Weekly slots and individual dated meetings with cancellation decisions |
 | attendance | One record per session and user, with name and student number at check-in |
 | duplicate_pairs | Review status of possible identity matches |

@@ -16,6 +16,10 @@
 
 Back up the files and database. Pause Cron and drain in-flight requests before replacing files. Keep `config.php`, `panel-key.php`, and `installed.lock` in the private app directory. Do not run the new installation wizard on an existing database.
 
+**1.3.4 to 1.4.0** — Pause webhook and panel traffic as well as Cron. Import [the migration](../app/migrations/1.3.4-to-1.4.0.sql) exactly once in phpMyAdmin. Deploy `app/groups.php`, `app/bot.php` and `public/admin.php`, then resume traffic. Existing users and schedules belong to group 1. Incomplete steps are cleared. The weekly counter starts at migration. See [Persian instructions](upgrade-1.4.0.fa.md).
+
+For older versions use the 1.3.4 release files for this intermediate step first.
+
 | Installed version | Steps to reach 1.3.4 |
 | --- | --- |
 | 1.3.1 through 1.3.3 | Replace `app/bot.php`, `app/bootstrap.php` and `public/cron.php`. No schema change. |

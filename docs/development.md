@@ -22,6 +22,7 @@ Run the script as an ordinary user. It lints the PHP source and runs the two uni
 | --- | --- |
 | [core](../tests/core_test.php) | Tehran dates, check-in boundaries, digit handling, identity matching, report lines |
 | [installer](../tests/install_test.php) | HTTPS base URLs, role configuration, private file writes |
+| [groups](../tests/groups_test.php) | Membership, quotas, notices, profile isolation, session removal, migration from 1.3.4 |
 | [integration](../tests/integration_test.php) | Real SQL and synthetic Telegram updates, roles, attendance, Cron, retries, revocation and expiry |
 
 ## Make a change

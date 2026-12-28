@@ -2,6 +2,14 @@
 
 This summary covers the uploaded base and upgrade packages. Git history starts with the import. The earlier versions below describe application changes.
 
+## 1.4.0
+
+- Add self-service administrator groups, multi-group student membership, isolated schedules and configurable student numbers.
+- Add weekly and active limits to the web panel and group usage counters in Telegram.
+- Add administrator broadcasts with a preview, attribution and recipient checks.
+- Add sample times, guided class entry and hide removed sessions from upcoming classes.
+- Migrate the original timetable, users and records to group 1. See [upgrade instructions](docs/installation.md#upgrades).
+
 ## 1.3.4
 
 - Bind check-in receipts to active attendance records and use historical student information.

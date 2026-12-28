@@ -35,10 +35,11 @@ if($active){
     require __DIR__.'/../app/bootstrap.php';
     if($post){
         try {
-            $link=$bot->manageAdmins((string)$action,(string)($_POST['id']??''));
+            $link=$bot->manageAdmins((string)$action,(string)($_POST['id']??''),(string)($_POST['active']??''),(string)($_POST['weekly']??''));
         } catch(Throwable $e){http_response_code(409);exit('تغییر انجام نشد. فهرست را تازه کنید.');}
     }
-    $admins=$db->query("SELECT id,name FROM users WHERE role='admin' ORDER BY id")->fetchAll();
+    [$defaults,$groups]=$bot->quotas();
+    $admins=$db->query("SELECT id,name,current_group FROM users WHERE role='admin' ORDER BY id")->fetchAll();
     $pending=$db->prepare('SELECT COUNT(*) FROM invites WHERE used_by IS NULL AND expires_at>?');
     $pending->execute([now()]);
 }
@@ -46,27 +47,54 @@ if($active){
 <!doctype html><html dir="rtl" lang="fa"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>مدیریت دسترسی | حضور و غیاب</title>
 <style>
-body{font:16px/1.9 Tahoma,sans-serif;background:#edf3f6;color:#15304a;margin:5vh auto;padding:16px;max-width:670px}
+body{font:16px/1.9 Tahoma,sans-serif;background:#edf3f6;color:#15304a;margin:5vh auto;padding:16px;max-width:780px}
 section{background:white;border-radius:16px;padding:24px;margin:16px 0;box-shadow:0 6px 22px #14304709}
 h1{font-size:24px}h2{font-size:18px;margin-top:0}
 button,input{font:inherit;padding:8px 15px;border-radius:9px;border:1px solid #bbccda}
 input{width:100%;box-sizing:border-box;margin:10px 0}button{background:#00675f;color:white;cursor:pointer;border:none}
 .warn{background:#ffefec;color:#9b2c22}.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:10px 0}
+.limits{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;align-items:end}
+.limits button{margin:10px 0}.muted{color:#495e70;font-size:14px}small{color:#00675f}
+details{border-top:1px solid #e1eaef;padding:14px 0}summary{cursor:pointer}input[type=number]{direction:ltr}
 </style>
 <h1>مدیریت دسترسی ربات</h1>
 <?php if(!$active): ?>
 <section><form method="post"><?=$csrf?><label>کلید خصوصی پنل<input name="key" type="password" dir="ltr" autocomplete="current-password" required></label><button name="action" value="login">ورود به پنل</button></form></section>
 <?php else: ?>
-<section><h2>دعوت ادمین جدید</h2>
-<p>اولین حساب عادی که دعوت را بپذیرد ادمین می‌شود. لینک را فقط برای فرد مورد اعتماد بفرستید.</p>
+<?php if($post&&empty($link)): ?><section>✅ تغییر ثبت شد.</section><?php endif;?>
+<section><h2>سقف کلاس‌های هر گروه</h2>
+<p>کلاس فعال یعنی یک زمان تکرارشونده در برنامهٔ هفتگی. هر بار ساخت یا فعال‌سازی مجدد از سهمیهٔ همان هفته کم می‌کند. حذف کلاس این سهمیه را برنمی‌گرداند.</p>
+<p class="muted">هفته از شنبه ساعت صفر به وقت ایران شروع می‌شود. کاهش سقف کلاس‌های قبلی را حذف نمی‌کند. صفر جلوی ایجاد جدید را می‌گیرد.</p>
+<form class="limits" method="post"><?=$csrf?><input type="hidden" name="id" value="0">
+<label>کلاس فعال<input name="active" type="number" min="0" max="999999" required value="<?=$defaults['limit_active']?>"></label>
+<label>ایجاد در هفته<input name="weekly" type="number" min="0" max="999999" required value="<?=$defaults['limit_weekly']?>"></label>
+<button name="action" value="limits">ذخیرهٔ سقف عمومی</button></form>
+<h2>مصرف و سقف اختصاصی</h2>
+<?php foreach($groups as $g):
+ $activeLimit=$g['active_limit']??$defaults['limit_active'];
+ $weeklyLimit=$g['weekly_limit']??$defaults['limit_weekly'];
+?>
+<details><summary>گروه <?= (int)$g['id']?> · <?= $g['creator_id']?'ادمین '.esc((string)$g['creator_id']):'گروه اصلی'?>
+ · فعال <?= (int)$g['active_count']?> از <?= (int)$activeLimit?> · این هفته <?= (int)$g['weekly_count']?> از <?= (int)$weeklyLimit?>
+ <small><?= $g['active_limit']===null?'عمومی':'اختصاصی'?></small></summary>
+<form method="post" class="limits"><?=$csrf?><input type="hidden" name="id" value="<?= (int)$g['id']?>">
+<label>کلاس فعال<input name="active" type="number" min="0" max="999999" required value="<?= (int)$activeLimit?>"></label>
+<label>ایجاد در هفته<input name="weekly" type="number" min="0" max="999999" required value="<?= (int)$weeklyLimit?>"></label>
+<button name="action" value="limits">ذخیرهٔ اختصاصی</button>
+<?php if($g['active_limit']!==null):?><button name="action" value="reset_limits" class="warn" formnovalidate>استفاده از سقف عمومی</button><?php endif;?></form>
+</details>
+<?php endforeach;?></section>
+<section><h2>دعوت همکار به گروه اصلی</h2>
+<p>ثبت‌نام در ربات گروه مستقلی می‌سازد. این دعوت به اولین حساب عادی دسترسی مدیریت کلاس‌ها و اطلاعات دانشجویان گروه ۱ را می‌دهد. لینک را فقط برای فرد مورد اعتماد بفرستید.</p>
 <?php if(!empty($link)): ?>
 <label>لینک یک‌بارمصرف با اعتبار ۲۴ ساعت را اکنون کپی کنید<input readonly dir="ltr" value="<?=esc($link)?>"></label>
-<?php elseif($post): ?><p>✅ تغییر ثبت شد.</p><?php endif;?>
+<?php endif;?>
 <form method="post"><?=$csrf?><button name="action" value="create">ساخت لینک ثبت‌نام ادمین</button></form>
 <form class="row" method="post"><?=$csrf?>دعوت‌های فعال‌ ‌<?= (int)$pending->fetchColumn() ?><button class="warn" name="action" value="cancel">لغو همه دعوت‌های فعال</button></form></section>
 <section><h2>ادمین‌ها (<?=count($admins)?>)</h2>
+<p class="muted">تبدیل مدیر یک گروه مستقل به دانشجو، آن گروه و پیام‌هایش را غیرفعال می‌کند. سوابق حفظ می‌شود. حذف همکار گروه اصلی فقط دسترسی همان فرد را لغو می‌کند.</p>
 <?php foreach($admins as $a): ?>
-<form class="row" method="post"><?=$csrf?><?=esc(($a['name']?:'بدون نام').' — '.$a['id'])?>
+<form class="row" method="post"><?=$csrf?><?=esc(($a['name']?:'بدون نام').' — '.$a['id'].' · گروه '.$a['current_group'])?>
 <input type="hidden" name="id" value="<?=esc((string)$a['id'])?>"><button class="warn" name="action" value="remove">تبدیل به دانشجو</button></form>
 <?php endforeach;?></section>
 <form method="post"><?=$csrf?><button name="action" value="logout">خروج از پنل</button></form>
