@@ -1,0 +1,5 @@
+Options -Indexes
+# Preserve Authorization for CGI/FastCGI if supported by the host.
+<IfModule mod_setenvif.c>
+ SetEnvIfNoCase Authorization "^(.*)$" HTTP_AUTHORIZATION=$1
+</IfModule>

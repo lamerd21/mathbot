@@ -1,0 +1,456 @@
+<?php
+final class AttendanceBot {
+ private array $settings=[]; private string $event=''; private int $seq=0;
+ public function __construct(private PDO $db,private array $cfg,private ?Closure $reloadConfig=null,private ?Closure $transport=null){}
+ private function q(string $sql,array $p=[]): PDOStatement {$s=$this->db->prepare($sql);$s->execute($p);return $s;}
+ private function one(string $sql,array $p=[]): ?array {return $this->q($sql,$p)->fetch()?:null;}
+ private function all(string $sql,array $p=[]): array {return $this->q($sql,$p)->fetchAll();}
+ private function val(string $k): string {return $this->settings[$k]??=($this->one('SELECT v FROM settings WHERE k=?',[$k])['v']??'');}
+ private function set(string $k,string $v): void {$this->q('INSERT INTO settings(k,v) VALUES(?,?) ON DUPLICATE KEY UPDATE v=VALUES(v)',[$k,$v]);$this->settings[$k]=$v;}
+ private function admins(): array {return $this->all("SELECT * FROM users WHERE role IN ('admin','owner')");}
+ private function user(string $id): ?array {return $this->one('SELECT * FROM users WHERE id=?',[$id]);}
+ private function state(array $u,?string $s,?string $d=null): void {
+  $this->q("UPDATE outbox SET status='skipped' WHERE status='pending' AND kind='step' AND chat_id=?",[$u['id']]);
+  $key='step_until:'.$u['id'];
+  if($s===null)$this->q('DELETE FROM settings WHERE k=?',[$key]);
+  else $this->q('INSERT INTO settings(k,v) VALUES(?,?) ON DUPLICATE KEY UPDATE v=VALUES(v)',[$key,time()+900]);
+  $this->q('UPDATE users SET state=?,state_data=? WHERE id=?',[$s,$d,$u['id']]);
+ }
+ private function kb(array $rows): array {return ['inline_keyboard'=>array_map(fn($r)=>array_map(fn($b)=>['text'=>$b[0],'callback_data'=>$b[1]],$r),$rows)];}
+ private function menu(string $role): array {
+  $rows=match($role){
+   'owner'=>[['📅 برنامه هفتگی','❌ مدیریت کلاس‌ها'],['👥 دانشجویان','✅ حضور و غیاب'],['📊 گزارش‌ها','🔍 اسامی مشابه'],['⚙️ تنظیمات'],['✅ ثبت حضور خودم','👤 پروفایل من']],
+   'admin'=>[['📅 برنامه هفتگی','❌ مدیریت کلاس‌ها'],['👥 دانشجویان','✅ حضور و غیاب'],['📊 گزارش‌ها','🔍 اسامی مشابه'],['⚙️ تنظیمات'],['✅ ثبت حضور خودم','👤 پروفایل من']],
+   'observer'=>[['📋 فعالیت‌های مدیریتی','📊 گزارش‌ها'],['👥 دانشجویان','📅 برنامه هفتگی'],['🔍 اسامی مشابه']],
+   default=>[['✅ ثبت حضور','📅 برنامه کلاس‌ها'],['📊 سوابق من','👤 پروفایل من'],['ℹ️ راهنما']]
+  }; return ['keyboard'=>array_map(fn($r)=>array_map(fn($t)=>['text'=>$t],$r),$rows),'resize_keyboard'=>true,'is_persistent'=>true];
+ }
+ // Local delivery metadata is stored with each part, never passed to Telegram.
+ private ?string $actor=null;
+ private function queue(string|int $chat,string $text,?array $markup=null,?string $key=null,?int $session=null,string $kind='reply'): void {
+  $chat=(string)$chat;
+  $user=$this->user($chat);
+  if(!$user||(string)$user['chat_id']!==$chat)return;
+  $meta=['actor'=>$this->actor,'recipient'=>$chat,'role'=>$user['role'],'queued_at'=>now()];
+  if(in_array($kind,['attendance','reply','report','step','confirm_cancelled','confirm_scheduled'],true)){
+   $meta['expires']=time()+900;
+  }
+  if($kind==='step')$meta['step']=[$user['state'],$user['state_data']];
+  $parts=[];$current='';
+  foreach(explode("\n",$text) as $line){
+   if(mb_strlen($current)+mb_strlen($line)+1>3500&&$current!==''){$parts[]=$current;$current='';}
+   $current.=($current===''?'':"\n").$line;
+  }
+  if($current!=='')$parts[]=$current;
+  $key??=$this->event.':'.(++$this->seq).':'.$chat;
+  foreach($parts as $i=>$part){
+   $p=['chat_id'=>$chat,'text'=>$part,'_delivery'=>$meta];
+   if($markup!==null&&$i===count($parts)-1)$p['reply_markup']=$markup;
+   $this->q('INSERT IGNORE INTO outbox(event_key,chat_id,payload,session_id,kind,next_attempt) VALUES(?,?,?,?,?,?)',
+    [$key.':'.$i,$chat,json_encode($p,JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR),$session,$kind,now()]);
+  }
+ }
+ private function say(array $u,string $text,?array $markup=null): void {
+  $id=(string)$u['id'];
+  $kind=$this->user($id)['state']!==null?'step':'reply';
+  $this->queue($id,$text,$markup,null,null,$kind);
+ }
+ private function audit(array $u,string $action,string $details=''): void {
+  $this->q('INSERT INTO audit(actor,action,details,created_at) VALUES(?,?,?,?)',[$u['id'],$action,$details,now()]);$id=$this->db->lastInsertId();
+  foreach($this->cfg['observer_ids']??[] as $oid){$o=$this->user((string)$oid);if($o&&$o['role']==='observer')$this->queue($o['id'],"🔔 فعالیت مدیریتی\n👤 شناسه: {$u['id']}\n📝 $action\n$details\n🕒 ".jalali(now()).' '.date('H:i:s'),null,'audit:'.$id.':'.$oid,null,'audit');}
+ }
+ private function role(string $id): string {return $id===(string)$this->cfg['owner_id']?'owner':(in_array($id,array_map('strval',$this->cfg['observer_ids']??[]),true)?'observer':'student');}
+ private function api(string $method,array $payload): array {
+  if($this->transport)return ($this->transport)($method,$payload);
+  $ch=curl_init('https://api.telegram.org/bot'.$this->cfg['bot_token'].'/'.$method);curl_setopt_array($ch,[CURLOPT_POST=>true,CURLOPT_POSTFIELDS=>json_encode($payload,JSON_UNESCAPED_UNICODE),CURLOPT_HTTPHEADER=>['Content-Type: application/json'],CURLOPT_RETURNTRANSFER=>true,CURLOPT_CONNECTTIMEOUT=>4,CURLOPT_TIMEOUT=>10]);$raw=curl_exec($ch);$err=curl_error($ch);$notConnected=in_array(curl_errno($ch),[5,6,7],true);curl_close($ch);return is_string($raw)?(json_decode($raw,true)?:['ok'=>false,'description'=>'Invalid API response']):['ok'=>false,'description'=>$err,'not_connected'=>$notConnected];
+ }
+ private function eligible(array $row,array $payload): bool {
+  $id=(string)$row['chat_id'];
+  $meta=$payload['_delivery']??null;
+  if(!$meta||($meta['recipient']??null)!==$id||($payload['chat_id']??null)!==$id)return false;
+  $user=$this->user($id);
+  if(!$user||(string)$user['chat_id']!==$id||$user['role']!==$meta['role'])return false;
+  $role=$user['role'];
+  if($this->role($id)!==($role==='admin'?'student':$role))return false;
+  if(isset($meta['expires'])&&$meta['expires']<=time())return false;
+  $kind=$row['kind'];
+  if(in_array($kind,['attendance','reply','step','report','confirm_cancelled','confirm_scheduled'],true)&&$meta['actor']!==$id)return false;
+  if($kind==='reply'){
+   // Old releases sent unbound confirmations as generic replies.
+   return !str_starts_with($payload['text'],'✅ حضور شما ثبت شد.')&&!str_starts_with($payload['text'],'ℹ️ حضور شما قبلاً ثبت شده است.');
+  }
+  if($kind==='step')return $meta['step']===[$user['state'],$user['state_data']];
+  if($kind==='audit')return $role==='observer';
+  if($kind==='demotion')return $role==='student';
+  $admin=in_array($role,['admin','owner'],true);
+  if($kind==='duplicate'){
+   $pair=explode(':',$row['event_key'])[1]??0;
+   return $admin && (bool)$this->one("SELECT id FROM duplicate_pairs WHERE id=? AND status='pending'",[$pair]);
+  }
+  $s=$this->session((int)$row['session_id']);
+  if(!$s)return false;
+  $start=strtotime($s['starts']);
+  $scheduled=$s['status']==='scheduled';
+  $recipient=canSelfAttend($role)&&profileComplete($user);
+  return match($kind){
+   'attendance'=>$scheduled&&$recipient&&(bool)$this->one('SELECT 1 FROM attendance WHERE session_id=? AND user_id=?',[$s['id'],$id]),
+   'report'=>($admin||$role==='observer')&&$scheduled,
+   'prompt'=>$admin&&$scheduled&&$s['decision']===null&&substr($s['starts'],0,10)===date('Y-m-d',strtotime('+1 day')),
+   'end'=>$admin&&$scheduled&&$this->val('auto_report')==='1'&&time()<strtotime($s['ends'])+86400,
+   'reminder'=>$recipient&&$scheduled&&$this->val('reminder_enabled')==='1'&&time()<$start+((int)$this->val('reminder_minutes')===0?60:0),
+   'cancelled','scheduled'=>$recipient&&$kind===$s['status']&&time()<strtotime($s['ends']),
+   'confirm_cancelled','confirm_scheduled'=>$admin&&$kind==='confirm_'.$s['status'],
+   default=>false
+  };
+ }
+ private function refreshMessage(array $row,array &$payload): void {
+  if(!in_array($row['kind'],['reminder','end'],true))return;
+  $session=$this->session((int)$row['session_id']);
+  $label=labelSession($session);
+  if($row['kind']==='end'){
+   $count=$this->one('SELECT COUNT(*) n FROM attendance WHERE session_id=?',[$session['id']])['n'];
+   $payload['text']="📊 گزارش پایان کلاس\n$label\n✅ تعداد حاضرین: $count";
+   return;
+  }
+  $user=$this->user((string)$row['chat_id']);
+  $start=strtotime($session['starts']);
+  $before=(int)$this->val('attendance_before');
+  $minutes=(int)ceil(($start-time())/60);
+  $when=$minutes>0?"تا $minutes دقیقه دیگر کلاس شما شروع می‌شود.":'کلاس شما در حال شروع است.';
+  $open=date('H:i',$start-$before*60);
+  $payload['text']="👋 {$user['name']} عزیز!\n📚 $when\n📅 $label\n✅ ثبت حضور از ساعت $open امکان‌پذیر است.";
+  $payload['reply_markup']=$this->kb([[[$minutes>$before?'🕒 ثبت حضور در زمان مجاز':'✅ ثبت حضور','mark:'.$session['id']]]]);
+ }
+ private function claim(array $row): ?array {
+  $payload=json_decode($row['payload'],true);
+  if(!isset($payload['_delivery'])&&in_array($row['kind'],['prompt','reminder','end'],true)){
+   $this->q('DELETE FROM outbox WHERE id=?',[$row['id']]);
+   return null;
+  }
+  if(!is_array($payload)||!$this->eligible($row,$payload)){
+   $this->q("UPDATE outbox SET status='skipped',last_error='delivery check failed' WHERE id=?",[$row['id']]);
+   return null;
+  }
+  $this->refreshMessage($row,$payload);
+  // Telegram has no sendMessage idempotency key. A crash after this durable
+  // claim must not put an unconfirmed send back into the automatic retry pool.
+  $payload['_delivery']['attempted_at']=now();
+  $this->q("UPDATE outbox SET status='failed',last_error='delivery_unknown',attempts=attempts+1,payload=? WHERE id=?",
+   [json_encode($payload,JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR),$row['id']]);
+  return $payload;
+ }
+ private function dispatch(array $row,array $payload): string {
+  $meta=$payload['_delivery'];
+  unset($payload['_delivery']);
+  $res=$this->api('sendMessage',$payload);
+  if(!empty($res['ok'])){
+   $meta['sent_at']=now();
+   $meta['message_id']=$res['result']['message_id']??null;
+   $payload['_delivery']=$meta;
+   $this->q("UPDATE outbox SET status='sent',last_error=NULL,payload=? WHERE id=?",
+     [json_encode($payload,JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR),$row['id']]);
+   return 'sent';
+  }
+  $code=(int)($res['error_code']??0);
+  if(!$code && empty($res['not_connected']))return 'uncertain';
+  $attempt=(int)$row['attempts']+1;
+  $delay=max(1,(int)($res['parameters']['retry_after']??min(3600,30*2**min(6,$attempt))));
+  $status=($code>=400&&$code<500&&$code!==429)||$attempt>=8?'failed':'pending';
+  $this->q('UPDATE outbox SET status=?,next_attempt=?,last_error=? WHERE id=?',
+   [$status,date('Y-m-d H:i:s',time()+$delay),mb_substr((string)($res['description']??'error'),0,900),$row['id']]);
+  return $code===429?'rate_limited':($status==='pending'?'retry':'failed');
+ }
+ public function flush(int $limit=20): array {
+  $stats=['sent'=>0,'skipped'=>0,'retry'=>0,'failed'=>0,'uncertain'=>0,'rate_limited'=>0,'busy'=>false];
+  if((int)$this->one("SELECT GET_LOCK('attendance_outbox',0) AS l")['l']!==1){
+   $stats['busy']=true;
+   return $stats;
+  }
+  try {
+   $deadline=microtime(true)+40;
+   for($i=0;$i<$limit&&microtime(true)<$deadline;$i++){
+    if((int)$this->one("SELECT GET_LOCK('attendance_state',1) AS l")['l']!==1){
+     $stats['busy']=true;
+     break;
+    }
+    try{
+     $row=$this->one("SELECT * FROM outbox WHERE status='pending' AND next_attempt<=? ORDER BY id LIMIT 1",[now()]);
+     if(!$row)break;
+     $this->settings=[];
+     if($this->reloadConfig)$this->cfg=($this->reloadConfig)();
+     $payload=$this->claim($row);
+    }finally{$this->q("SELECT RELEASE_LOCK('attendance_state')");}
+    // Keep the single queue worker lock, but never hold the update lock over HTTP.
+    $result=$payload===null?'skipped':$this->dispatch($row,$payload);
+    $stats[$result]++;
+    if($result==='rate_limited')break;
+   }
+  }finally{$this->q("SELECT RELEASE_LOCK('attendance_outbox')");}
+  return $stats;
+ }
+ public function queueSummary(): array {
+  $counts=$this->one("SELECT COUNT(CASE WHEN status='pending' THEN 1 END) pending,
+   COUNT(CASE WHEN status='failed' AND last_error='delivery_unknown' THEN 1 END) uncertain,
+   COUNT(CASE WHEN status='failed' AND COALESCE(last_error,'')<>'delivery_unknown' THEN 1 END) failed
+   FROM outbox WHERE status IN ('pending','failed')");
+  return array_map('intval',$counts);
+ }
+ private function generate(): void {
+  $slots=$this->all('SELECT * FROM schedule WHERE active=1');$today=new DateTimeImmutable('today');for($i=0;$i<=14;$i++){$d=$today->modify("+$i days")->format('Y-m-d');foreach($slots as $s){if((int)$s['weekday']!==weekday($d))continue;$start=$d.' '.$s['starts'];$end=$d.' '.$s['ends'];$this->q('INSERT IGNORE INTO sessions(schedule_id,starts,ends) VALUES(?,?,?)',[$s['id'],$start,$end]);}}
+ }
+ private function session(int $id): ?array {return $this->one('SELECT * FROM sessions WHERE id=?',[$id]);}
+ private function reminderRecipients(): array {return $this->all("SELECT * FROM users WHERE (role='student' AND name IS NOT NULL AND student_number IS NOT NULL) OR (role IN ('admin','owner') AND name IS NOT NULL AND student_number IS NOT NULL) ORDER BY id");}
+ private function students(): array {return $this->all("SELECT * FROM users WHERE role IN ('student','admin','owner') AND name IS NOT NULL AND student_number IS NOT NULL ORDER BY name,id");}
+ private function beginProfile(array $u,?int $session=null): void {
+  $data=$session===null?null:(string)$session;
+  if($u['name']===null){$this->state($u,'name',$data);$this->say($u,'👤 لطفاً نام و نام خانوادگی خود را وارد کنید. پس از ثبت، فقط ادمین می‌تواند نام را اصلاح کند.');}
+  elseif($u['student_number']===null){$this->state($u,'student_number',$data);$this->say($u,'🎓 لطفاً شماره دانشجویی خود را وارد کنید. پس از ثبت، فقط ادمین می‌تواند شماره را اصلاح کند.');}
+  else{$this->state($u,null);$this->say($u,'🔒 برای اصلاح مشخصات ثبت‌شده با ادمین تماس بگیرید.');}
+ }
+ private function selfAttendance(array $u): void {
+  if(!canSelfAttend($u['role']))return;
+  if(!profileComplete($u)){$this->beginProfile($u);return;}
+  $this->generate();$s=$this->openSessions();if(count($s)===1)$this->mark($u,(int)$s[0]['id']);elseif($s)$this->say($u,'📅 جلسه را انتخاب کنید.',$this->kb(array_map(fn($x)=>[[labelSession($x),'mark:'.$x['id']]],$s)));else $this->say($u,'⏳ در حال حاضر ثبت حضور فعال نیست.');
+ }
+ private function recheckIdentity(string $id): void {
+  // Keep confirmed duplicates for historical reports. New cases get new IDs,
+  // so buttons from the previous review cannot resolve them.
+  $this->q("DELETE FROM duplicate_pairs WHERE status IN ('pending','distinct') AND (user_a=? OR user_b=?)",[$id,$id]);
+  $fresh=$this->user($id);
+  if(profileComplete($fresh))$this->detect($fresh,$fresh['name']);
+ }
+ private function detect(array $u,string $name): void {
+  foreach($this->students() as $other){if((string)$other['id']===(string)$u['id']||!similarIdentity($name,$u['student_number']??null,$other['name'],$other['student_number']))continue;$a=min((int)$u['id'],(int)$other['id']);$b=max((int)$u['id'],(int)$other['id']);
+   if(!$this->q('INSERT IGNORE INTO duplicate_pairs(user_a,user_b) VALUES(?,?)',[$a,$b])->rowCount())continue;$id=(int)$this->db->lastInsertId();
+   foreach($this->admins() as $admin)$this->queue($admin['id'],"⚠️ نام مشابه یا شماره دانشجویی یکسان\n👤 $name | شماره: {$u['student_number']} | حساب: {$u['id']}\n👤 {$other['name']} | شماره: {$other['student_number']} | حساب: {$other['id']}\nآیا این دو حساب متعلق به یک نفر هستند؟",$this->kb([[['⚠️ تکراری است',"dup:$id:duplicate"],['✅ متفاوت هستند',"dup:$id:distinct"]]]),'duplicate:'.$id.':'.$admin['id'],null,'duplicate');
+  }
+ }
+ public function manageAdmins(string $action,string $id=''): ?string {
+  if((int)$this->one("SELECT GET_LOCK('attendance_state',10) AS l")['l']!==1)throw new RuntimeException('Busy');
+  try{
+   $this->db->beginTransaction();
+   $this->actor=(string)$this->cfg['owner_id'];
+   $owner=['id'=>$this->cfg['owner_id']];
+   $link=null;
+   switch($action){
+    case 'create':
+     $token=bin2hex(random_bytes(24));
+     $this->q('INSERT INTO invites(token_hash,created_by,expires_at) VALUES(?,?,?)',
+      [hash('sha256',$token),$owner['id'],date('Y-m-d H:i:s',time()+86400)]);
+     $link='https://t.me/'.$this->cfg['bot_username'].'?start=a_'.$token;
+     $this->audit($owner,'ساخت دعوت ادمین از پنل وب');
+     break;
+    case 'cancel':
+     $this->q('UPDATE invites SET expires_at=? WHERE used_by IS NULL AND expires_at>?',[now(),now()]);
+     $this->audit($owner,'لغو دعوت‌های فعال از پنل وب');
+     break;
+    case 'remove':
+     if(!ctype_digit($id)||$this->role($id)!=='student'||!$this->q("UPDATE users SET role='student',state=NULL,state_data=NULL WHERE id=? AND role='admin'",[$id])->rowCount())throw new InvalidArgumentException();
+     $this->q("UPDATE outbox SET status='skipped' WHERE chat_id=? AND status='pending'",[$id]);
+     $this->audit($owner,'لغو دسترسی ادمین',$id);
+     $this->queue($id,'دسترسی شما به دانشجو تغییر کرد.',$this->menu('student'),bin2hex(random_bytes(16)),null,'demotion');
+     break;
+    default: throw new InvalidArgumentException();
+   }
+   $this->db->commit();
+   return $link;
+  }catch(Throwable $e){if($this->db->inTransaction())$this->db->rollBack();throw $e;}
+  finally{$this->q("SELECT RELEASE_LOCK('attendance_state')");}
+ }
+ private function redeem(array $u,string $token): void {
+  if($u['role']!=='student'){$this->say($u,'ℹ️ این لینک فقط برای حساب عادی قابل استفاده است.');return;}
+  if(!preg_match('/^[a-f0-9]{48}$/D',$token)||!$this->q('UPDATE invites SET used_by=?,used_at=? WHERE token_hash=? AND used_by IS NULL AND expires_at>?',[$u['id'],now(),hash('sha256',$token),now()])->rowCount()){$this->say($u,'❌ لینک نامعتبر، منقضی یا مصرف‌شده است.');return;}
+  $this->q("UPDATE users SET role='admin',state=NULL,state_data=NULL WHERE id=?",[$u['id']]);$this->say($u,'✅ دسترسی ادمین فعال شد. ℹ️ فعالیت‌های مدیریتی ثبت و قابل بررسی هستند.',$this->menu('admin'));$this->audit($u,'فعال‌سازی دسترسی ادمین');
+ }
+ private function scheduleMenu(array $u,bool $edit): void {
+  $rows=$this->all('SELECT * FROM schedule WHERE active=1 ORDER BY weekday,starts');$text="📅 برنامه هفتگی (ساعت ایران)\n";$buttons=[];foreach($rows as $s){$label=dayName((int)$s['weekday']).' '.substr($s['starts'],0,5).' تا '.substr($s['ends'],0,5);$text.="\n$label";if($edit)$buttons[]=[['🗑 حذف '.$label,'sd:'.$s['id']]];}
+  if($edit)$buttons[]=[['➕ افزودن کلاس','sa']];$this->say($u,$text,$buttons?$this->kb($buttons):null);
+ }
+ private function sessionList(array $u,string $mode,int $offset=0): void {
+  $this->generate();$offset=max(0,$offset);$past=$mode==='report';$cond=$past?'starts<=?':'starts>?';$sort=$past?'DESC':'ASC';if($mode==='manage')$cond='starts>?';if($mode==='att')$cond='ends>=?';
+  $rows=$this->all("SELECT * FROM sessions WHERE $cond ORDER BY starts $sort LIMIT 9 OFFSET $offset",[now()]);$b=[];foreach(array_slice($rows,0,8) as $s)$b[]=[[(($s['status']==='cancelled')?'❌ ':'📅 ').labelSession($s),"s:$mode:{$s['id']}"]];$nav=[];if($offset>0)$nav[]=['◀️ قبلی',"page:$mode:".max(0,$offset-8)];if(count($rows)>8)$nav[]=['بعدی ▶️',"page:$mode:".($offset+8)];if($nav)$b[]=$nav;$this->say($u,$rows?'📅 جلسه را انتخاب کنید:':'ℹ️ جلسه‌ای وجود ندارد.',$b?$this->kb($b):null);
+ }
+ private function openSessions(): array {return array_values(array_filter($this->all("SELECT * FROM sessions WHERE status='scheduled' AND starts BETWEEN ? AND ? ORDER BY starts",[date('Y-m-d H:i:s',time()-86400),date('Y-m-d H:i:s',time()+86400)]),fn($s)=>attendanceOpen($s,(int)$this->val('attendance_before'),(int)$this->val('attendance_after'))));}
+ private function mark(array $u,int $id): void {
+  $s=$this->session($id);if(!$s||!attendanceOpen($s,(int)$this->val('attendance_before'),(int)$this->val('attendance_after'))){$this->say($u,'⏳ زمان ثبت حضور این جلسه فعال نیست.');return;}
+  if(!canSelfAttend($u['role']))return;
+  if(!profileComplete($u)){$this->beginProfile($u,$id);return;}
+  $n=$this->q("INSERT IGNORE INTO attendance(session_id,user_id,name,student_number,recorded_at,method) VALUES(?,?,?,?,?,'self')",[$id,$u['id'],$u['name'],$u['student_number'],now()])->rowCount();if($n&&in_array($u['role'],['admin','owner'],true))$this->audit($u,'ثبت حضور شخصی ادمین',$u['name'].' | '.labelSession($s));
+  $r=$this->one('SELECT name,student_number,recorded_at FROM attendance WHERE session_id=? AND user_id=?',[$id,$u['id']]);
+  if(!$r)throw new RuntimeException('Missing attendance record');
+  $number=$r['student_number']??$u['student_number']??'ثبت نشده';
+  $message=($n?'✅ حضور شما ثبت شد.':'ℹ️ حضور شما قبلاً ثبت شده است.').
+   "\n👤 {$r['name']}\n🎓 شماره دانشجویی: $number\n📅 ".labelSession($s)."\n🕒 ".substr($r['recorded_at'],11);
+  $this->queue($u['id'],$message,null,null,$id,'attendance');
+ }
+ private function changeRestored(array $s): void {
+  $this->q("UPDATE sessions SET status='scheduled',decision=NULL WHERE id=?",[$s['id']]);
+  $this->q("DELETE FROM outbox WHERE session_id=? AND kind IN ('prompt','reminder') AND status='skipped'",[$s['id']]);
+  $this->notifyChange($s,'scheduled');
+ }
+ private function notifyChange(array $s,string $status): void {
+  $id=$s['id'];
+  $this->q("UPDATE outbox SET status='skipped' WHERE session_id=? AND status='pending' AND kind IN ('attendance','scheduled','cancelled','confirm_scheduled','confirm_cancelled','report')",[$id]);
+  $message=($status==='cancelled'?'❌ کلاس لغو شد.':'✅ کلاس مجدداً برقرار شد.')."\n📅 ".labelSession($s);
+  foreach($this->reminderRecipients() as $st)$this->queue($st['id'],$message,null,null,$id,$status);
+ }
+ private function changeSession(array $u,int $id,string $decision): void {
+  $s=$this->session($id);if(!$s||strtotime($s['starts'])<=time()||$s['decision']==='removed'||!$this->one('SELECT id FROM schedule WHERE id=? AND active=1',[$s['schedule_id']])){$this->say($u,'⏳ امکان تغییر جلسه حذف‌شده یا شروع‌شده وجود ندارد.');return;}
+  $status=$decision==='cancel'?'cancelled':'scheduled';$this->q('UPDATE sessions SET status=?,decision=? WHERE id=?',[$status,$decision,$id]);if($status==='scheduled'&&$s['status']==='cancelled')$this->q("DELETE FROM outbox WHERE session_id=? AND kind='reminder' AND status='skipped'",[$id]);
+  if($status!==$s['status'])$this->notifyChange($s,$status);
+  $this->queue($u['id'],($status==='cancelled'?'❌ کلاس لغو شد.':'✅ برگزاری کلاس تأیید شد.')."\n📅 ".labelSession($s),null,null,$id,'confirm_'.$status);$this->audit($u,'تغییر وضعیت جلسه',labelSession($s).' | '.($status==='scheduled'?'برقرار':'لغو'));
+ }
+ private function report(array $u,int $id,bool $detail): void {
+  $s=$this->session($id);if(!$s){$this->say($u,'❌ جلسه پیدا نشد.');return;}if($s['status']==='cancelled'){$this->say($u,'❌ این جلسه لغو شده و حضور معتبر ندارد.');return;}$rows=$this->all("SELECT a.*,COALESCE(a.student_number,u.student_number) AS report_number,EXISTS(SELECT 1 FROM duplicate_pairs d WHERE (d.user_a=a.user_id OR d.user_b=a.user_id) AND d.status='duplicate' AND d.reviewed_at<=s.ends) AS flagged FROM attendance a JOIN sessions s ON s.id=a.session_id LEFT JOIN users u ON u.id=a.user_id WHERE a.session_id=? ORDER BY report_number,a.name,a.user_id",[$id]);$lines=[];
+  if($detail)$lines[]='📊 '.labelSession($s).' | '.count($rows).' حاضر'.($s['status']==='cancelled'?' | لغوشده':'');
+  foreach($rows as $r)$lines[]=attendanceReportLine($r,$detail);
+  $this->queue($u['id'],$lines?implode("\n",$lines):'ℹ️ هیچ حضوری ثبت نشده است.',null,null,$id,'report');if(in_array($u['role'],['admin','owner'],true))$this->audit($u,'دریافت گزارش '.($detail?'کامل':'ساده'),labelSession($s));
+ }
+ private function history(array $u,string $mode,int $offset=0): void {
+  $offset=max(0,$offset);
+  $query=match($mode){
+   'audit'=>'SELECT * FROM audit ORDER BY id DESC',
+   'mine'=>"SELECT s.*,a.recorded_at FROM attendance a JOIN sessions s ON s.id=a.session_id WHERE s.status='scheduled' AND a.user_id=? ORDER BY s.starts DESC,s.id DESC",
+   'pairs'=>"SELECT d.*,a.name an,b.name bn,a.student_number asn,b.student_number bsn FROM duplicate_pairs d JOIN users a ON a.id=d.user_a JOIN users b ON b.id=d.user_b ORDER BY d.id DESC"
+  };
+  $rows=$this->all("$query LIMIT 11 OFFSET $offset",$mode==='mine'?[$u['id']]:[]);
+  $nav=[];
+  if($offset>0)$nav[]=['قبلی','hist:'.$mode.':'.max(0,$offset-10)];
+  if(count($rows)>10)$nav[]=['بعدی','hist:'.$mode.':'.($offset+10)];
+  $rows=array_slice($rows,0,10);
+  $lines=[match($mode){'audit'=>'📋 فعالیت‌های مدیریتی','mine'=>'📊 سوابق حضور','pairs'=>'🔍 پرونده‌های مشابه'}];
+  if(!$rows)$lines[]='موردی ثبت نشده است.';
+  foreach($rows as $r){
+   if($mode==='audit')$lines[]=jalali($r['created_at']).' '.substr($r['created_at'],11).' | '.$r['actor'].' | '.$r['action'].' | '.$r['details'];
+   elseif($mode==='mine')$lines[]=labelSession($r).' | '.substr($r['recorded_at'],11);
+   else {
+    $id=$r['id'];$label=['pending'=>'در انتظار بررسی','duplicate'=>'تکراری','distinct'=>'متفاوت'][$r['status']];$this->say($u,"🔍 {$r['an']} | شماره: {$r['asn']} | حساب: {$r['user_a']}\n{$r['bn']} | شماره: {$r['bsn']} | حساب: {$r['user_b']}\nوضعیت: $label",$u['role']==='observer'||$r['status']!=='pending'?null:$this->kb([[['⚠️ تکراری است',"dup:$id:duplicate"],['✅ متفاوت هستند',"dup:$id:distinct"]]]));}
+  }
+  if($mode!=='pairs'||$nav||!$rows)$this->say($u,implode("\n",$lines),$nav?$this->kb([$nav]):null);
+ }
+ private function changeSetting(array $u,string $k,string $v): void {
+  $labels=['reminder_enabled'=>'یادآوری','auto_report'=>'گزارش خودکار','reminder_minutes'=>'دقایق یادآوری','attendance_before'=>'دقایق قبل از شروع','attendance_after'=>'دقایق بعد از شروع','cancel_prompt_time'=>'ساعت پرسش لغو'];
+  $display=fn($value)=>in_array($k,['auto_report','reminder_enabled'],true)?($value==='1'?'روشن':'خاموش'):$value;
+  $old=$this->val($k);
+  $this->set($k,$v);
+  if(in_array($k,['reminder_minutes','reminder_enabled','attendance_before'],true)){
+   $this->q("DELETE FROM outbox WHERE kind='reminder' AND status IN ('pending','skipped')");
+  }
+  $this->audit($u,'تغییر تنظیمات',$labels[$k].' از '.$display($old).' به '.$display($v));
+ }
+ private function settingsMenu(array $u): void {
+  $r=$this->val('reminder_enabled')==='1'?'روشن':'خاموش';$a=$this->val('auto_report')==='1'?'روشن':'خاموش';$this->say($u,"⚙️ تنظیمات (ساعت ایران)\n🔔 یادآوری: $r\n🕒 دقایق یادآوری: ".$this->val('reminder_minutes')."\n❓ ساعت سؤال لغو: ".$this->val('cancel_prompt_time')."\n✅ ثبت حضور: ".$this->val('attendance_before').' دقیقه قبل تا '.$this->val('attendance_after')." دقیقه بعد از شروع (حداکثر تا پایان)\n📊 گزارش خودکار: $a",$this->kb([[['🔔 تغییر وضعیت یادآوری','set:reminder_enabled']],[['⏱ دقایق یادآوری','set:reminder_minutes'],['❓ ساعت پرسش','set:cancel_prompt_time']],[['قبل از شروع','set:attendance_before'],['بعد از شروع','set:attendance_after']],[['📊 تغییر گزارش خودکار','set:auto_report']]]));
+ }
+ private function callback(array $u,string $data): void {
+  $admin=in_array($u['role'],['admin','owner'],true);$reader=$admin||$u['role']==='observer';$p=explode(':',$data);$cmd=$p[0];
+  if($u['state']!==null){$this->say($u,'ابتدا مرحله فعلی را تکمیل کنید یا برای لغو /cancel را بفرستید.');return;}
+  if($cmd==='mark'&&canSelfAttend($u['role'])){$this->mark($u,(int)($p[1]??0));return;}
+  if($cmd==='hist'){
+   $mode=$p[1]??'';
+   if(($mode==='mine'&&$u['role']==='student')||($mode==='audit'&&$u['role']==='observer')||($mode==='pairs'&&$reader))$this->history($u,$mode,(int)($p[2]??0));
+   return;
+  }
+  if(!$reader){$this->say($u,'⛔ دسترسی مجاز نیست.');return;}
+  if($cmd==='page'&&in_array($p[1]??'',['report','manage','att'],true)&&($admin||$p[1]==='report')){$this->sessionList($u,$p[1],(int)($p[2]??0));return;}
+  if($cmd==='s'&&in_array($p[1]??'',['report','manage','att'],true)&&($admin||$p[1]==='report')){$id=(int)($p[2]??0);$s=$this->session($id);if(!$s)return;$b=match($p[1]){'manage'=>[[['✅ برگزاری',"dec:$id:hold"],['❌ لغو',"dec:$id:cancel"]]],'att'=>[[['➕ ثبت دستی',"manual:$id:add"],['➖ حذف دستی',"manual:$id:remove"]],[['📋 حاضرین',"rep:$id:simple"]]],default=>array_merge([[['📋 خروجی ساده',"rep:$id:simple"],['📑 خروجی کامل',"rep:$id:detail"]]],$admin?[[['➕ ثبت دستی',"manual:$id:add"],['➖ حذف دستی',"manual:$id:remove"]]]:[])};$this->say($u,labelSession($s),$this->kb($b));return;}
+  if($cmd==='rep'){$this->report($u,(int)($p[1]??0),($p[2]??'')==='detail');return;}
+  if(!$admin){$this->say($u,'⛔ دسترسی فقط خواندنی است.');return;}
+  if($cmd==='dec'&&in_array($p[2]??'',['hold','cancel'],true)){$this->changeSession($u,(int)$p[1],$p[2]);return;}
+  if($cmd==='dup'&&in_array($p[2]??'',['duplicate','distinct'],true)){$id=(int)$p[1];if($this->one('SELECT id FROM duplicate_pairs WHERE id=? AND status=\'pending\'',[$id])){$this->q('UPDATE duplicate_pairs SET status=?,reviewed_by=?,reviewed_at=? WHERE id=?',[$p[2],$u['id'],now(),$id]);$this->say($u,'✅ نتیجه بررسی ثبت شد.');$this->audit($u,'بررسی نام مشابه',"شناسه پرونده: $id | ".($p[2]==='duplicate'?'تکراری':'متفاوت'));}else $this->say($u,'این پرونده قبلاً بررسی شده یا دیگر موجود نیست.');return;}
+  if($cmd==='sa'){$this->state($u,'schedule_add');$this->say($u,"➕ روز و زمان را در یک پیام وارد کنید.\nروزها: شنبه=0 تا جمعه=6\nمثال: 1 10:00 12:00");return;}
+  if($cmd==='sd'){$id=(int)$p[1];$this->say($u,'⚠️ حذف برنامه هفتگی و لغو جلسات آینده؟',$this->kb([[['✅ تأیید حذف',"sdc:$id"]]]));return;}
+  if($cmd==='sdc'){$id=(int)$p[1];$this->q('UPDATE schedule SET active=0 WHERE id=?',[$id]);foreach($this->all("SELECT * FROM sessions WHERE schedule_id=? AND starts>? AND status='scheduled'",[$id,now()]) as $s){$this->q("UPDATE sessions SET status='cancelled',decision='removed' WHERE id=?",[$s['id']]);$this->notifyChange($s,'cancelled');}$this->say($u,'✅ برنامه حذف شد.');$this->audit($u,'حذف زمان هفتگی',"شناسه: $id");return;}
+  if($cmd==='rename'){$this->state($u,'rename_id');$this->say($u,'👤 شناسه عددی دانشجو را وارد کنید.');return;}
+  if($cmd==='number'){$this->state($u,'number');$this->say($u,'شناسه تلگرام دانشجو و شماره دانشجویی جدید را با یک فاصله وارد کنید.');return;}
+  if($cmd==='manual'&&in_array($p[2]??'',['add','remove'],true)){$this->state($u,'manual',$p[1].':'.$p[2]);$this->say($u,'👤 شناسه عددی دانشجو را وارد کنید (از منوی دانشجویان).');return;}
+  if($cmd==='set'){$k=$p[1]??'';if(in_array($k,['reminder_enabled','auto_report'],true)){$v=$this->val($k)==='1'?'0':'1';$this->changeSetting($u,$k,$v);$this->settingsMenu($u);}elseif(in_array($k,['reminder_minutes','attendance_before','attendance_after','cancel_prompt_time'],true)){$this->state($u,'setting',$k);$this->say($u,$k==='cancel_prompt_time'?'🕒 ساعت را مانند 18:00 وارد کنید.':'⏱ تعداد دقیقه را وارد کنید (۰ تا ۷۲۰؛ زمان بعد از شروع حداقل ۱).');}return;}
+ }
+ private function text(array $u,string $text): void {
+  $admin=in_array($u['role'],['admin','owner'],true);$reader=$admin||$u['role']==='observer';
+  if($text==='/menu')$text='/start';
+  if(preg_match('/^\/start(?:\s+(\S+))?$/u',$text,$m)){$this->state($u,null);if(isset($m[1])&&str_starts_with($m[1],'a_')){$this->redeem($u,substr($m[1],2));return;}if($u['role']==='student'&&!profileComplete($u)){$this->say($u,'👋 خوش آمدید! 🎓 نام، شماره دانشجویی، شناسه حساب و زمان ثبت حضور برای مدیریت کلاس ذخیره می‌شوند.',$this->menu('student'));$this->beginProfile($u);}else{$this->say($u,'👋 خوش آمدید!'.($admin?' ℹ️ فعالیت‌های مدیریتی ثبت و قابل بررسی هستند.':''),$this->menu($u['role']));}return;}
+  if($text==='/cancel'){$this->state($u,null);$this->say($u,'✅ عملیات لغو شد.',$this->menu($u['role']));return;}
+  $menus=['📅 برنامه هفتگی','❌ مدیریت کلاس‌ها','👥 دانشجویان','✅ حضور و غیاب','📊 گزارش‌ها','🔍 اسامی مشابه','⚙️ تنظیمات','📋 فعالیت‌های مدیریتی','✅ ثبت حضور','✅ ثبت حضور خودم','📅 برنامه کلاس‌ها','📊 سوابق من','👤 پروفایل من','ℹ️ راهنما'];
+  if($u['state']!==null&&in_array($text,$menus,true)){$this->say($u,'ابتدا مرحله فعلی را تکمیل کنید یا برای لغو /cancel را بفرستید.');return;}
+  if(in_array($text,$menus,true)){$this->state($u,null);switch($text){
+   case '📅 برنامه هفتگی':if($reader)$this->scheduleMenu($u,$admin);return;
+   case '📅 برنامه کلاس‌ها':$this->scheduleMenu($u,false);return;
+   case '❌ مدیریت کلاس‌ها':if($admin)$this->sessionList($u,'manage');return;
+   case '✅ حضور و غیاب':if($admin)$this->sessionList($u,'att');return;
+   case '📊 گزارش‌ها':if($reader)$this->sessionList($u,'report');return;
+   case '🔍 اسامی مشابه':if($reader)$this->history($u,'pairs');return;
+   case '⚙️ تنظیمات':if($admin)$this->settingsMenu($u);return;
+   case '👥 دانشجویان':if($reader){$l=array_map(fn($s)=>$s['name'].' | شماره دانشجویی: '.$s['student_number'].' | شناسه تلگرام: '.$s['id'],$this->students());$this->say($u,'👥 دانشجویان: '.count($l)."\n".implode("\n",$l),$admin?$this->kb([[['✏️ اصلاح نام و نام خانوادگی','rename']],[['🎓 اصلاح شماره دانشجویی','number']]]):null);}return;
+   case '📋 فعالیت‌های مدیریتی':if($u['role']==='observer')$this->history($u,'audit');return;
+   case '✅ ثبت حضور':case '✅ ثبت حضور خودم':$this->selfAttendance($u);return;
+   case '📊 سوابق من':if($u['role']==='student')$this->history($u,'mine');return;
+   case '👤 پروفایل من':if(canSelfAttend($u['role'])){if(!profileComplete($u))$this->beginProfile($u);else $this->say($u,'👤 '.$u['name']."\n🎓 شماره دانشجویی: {$u['student_number']}\nشناسه: {$u['id']}\nبرای اصلاح مشخصات با ادمین تماس بگیرید.");}return;
+   case 'ℹ️ راهنما':$this->say($u,'ℹ️ برای ثبت حضور از دکمه ثبت حضور استفاده کنید. زمان‌بندی بر اساس ساعت ایران است.');return;
+  }}
+  switch($u['state']){
+   case 'name':if(!canSelfAttend($u['role'])||$u['name']!==null)break;$name=preg_replace('/\s+/u',' ',trim($text));if(!preg_match('/^[\p{L}\p{M}\x{200c} -]{3,100}$/u',$name)||!preg_match('/\p{L}.* .*\p{L}/u',$name)){$this->say($u,'⚠️ نام و نام خانوادگی را کامل و بدون عدد وارد کنید.');return;}if(!$this->q('UPDATE users SET name=? WHERE id=? AND name IS NULL',[$name,$u['id']])->rowCount())break;
+    $fresh=$this->user((string)$u['id']);
+    $this->beginProfile($fresh,$u['state_data']===null?null:(int)$u['state_data']);
+    return;
+   case 'student_number':if(!canSelfAttend($u['role'])||!$u['name']||$u['student_number']!==null)break;$number=normalizeStudentNumber($text);if($number===null){$this->say($u,'⚠️ شماره دانشجویی را فقط با عدد و حداکثر ۳۲ رقم وارد کنید.');return;}$pending=$u['state_data'];if(!$this->q('UPDATE users SET student_number=?,state=NULL,state_data=NULL WHERE id=? AND student_number IS NULL',[$number,$u['id']])->rowCount())break;$this->state($u,null);$fresh=$this->user((string)$u['id']);$this->detect($fresh,$fresh['name']);$this->say($fresh,"✅ ثبت مشخصات انجام شد.\n👤 {$fresh['name']}\n🎓 شماره دانشجویی: $number",$this->menu($fresh['role']));if(in_array($fresh['role'],['admin','owner'],true))$this->audit($fresh,'تکمیل مشخصات حضور شخصی',$fresh['name']);if($pending!==null&&ctype_digit($pending))$this->mark($fresh,(int)$pending);return;
+   case 'schedule_add':if(!$admin)break;$t=faDigits($text);if(!preg_match('/^([0-6])\s+((?:[01]\d|2[0-3]):[0-5]\d)\s+((?:[01]\d|2[0-3]):[0-5]\d)$/D',$t,$m)||$m[2]>=$m[3]){$this->say($u,'⚠️ قالب نامعتبر. مثال: 1 10:00 12:00');return;}$over=$this->one('SELECT id FROM schedule WHERE active=1 AND weekday=? AND starts<? AND ends>?',[$m[1],$m[3],$m[2]]);if($over){$this->say($u,'⚠️ این زمان با کلاس دیگری هم‌پوشانی دارد.');return;}$this->q('INSERT INTO schedule(weekday,starts,ends) VALUES(?,?,?) ON DUPLICATE KEY UPDATE active=1',[$m[1],$m[2],$m[3]]);$slot=$this->one('SELECT id FROM schedule WHERE weekday=? AND starts=? AND ends=?',[$m[1],$m[2],$m[3]]);foreach($this->all("SELECT * FROM sessions WHERE schedule_id=? AND starts>? AND decision='removed'",[$slot['id'],now()]) as $restored){
+     $this->changeRestored($restored);
+    }$this->generate();$this->state($u,null);$this->say($u,'✅ کلاس هفتگی اضافه شد.');$this->audit($u,'افزودن زمان هفتگی',$t);return;
+   case 'setting':if(!$admin)break;$k=$u['state_data'];$v=faDigits($text);$ok=$k==='cancel_prompt_time'?preg_match('/^(?:[01]\d|2[0-3]):[0-5]\d$/D',$v):in_array($k,['reminder_minutes','attendance_before','attendance_after'],true)&&ctype_digit($v)&&(int)$v<=720&&($k!=='attendance_after'||(int)$v>=1);if(!$ok){$this->say($u,'⚠️ مقدار نامعتبر است.');return;}$this->set($k,$v);$this->state($u,null);$this->audit($u,'تغییر تنظیمات',"$k = $v");$this->settingsMenu($u);return;
+   case 'rename_id':if(!$admin)break;$id=faDigits($text);$st=ctype_digit($id)?$this->user($id):null;if(!$st||!canSelfAttend($st['role'])||!$st['name']){$this->say($u,'⚠️ دانشجو یافت نشد.');return;}$this->state($u,'rename_name',$id);$this->say($u,'✏️ نام جدید را وارد کنید: '.$st['name']);return;
+   case 'number':
+    if(!$admin)break;
+    if(!preg_match('/^([0-9]+)\s+([0-9]{1,32})$/D',faDigits($text),$m)||!($st=$this->user($m[1]))||!canSelfAttend($st['role'])||!$st['name']||$st['student_number']===null){$this->say($u,'مشخصات معتبر نیست.');return;}
+    $this->q('UPDATE users SET student_number=? WHERE id=?',[$m[2],$st['id']]);
+    $this->audit($u,'اصلاح شماره دانشجویی',$st['id'].' | '.$st['student_number'].' ← '.$m[2]);
+    if($st['student_number']!==$m[2])$this->recheckIdentity($st['id']);
+    $this->state($u,null);$this->say($u,'✅ شماره برای حضورهای بعدی اصلاح شد.');return;
+   case 'rename_name':if(!$admin)break;$st=$this->user($u['state_data']);$name=preg_replace('/\s+/u',' ',trim($text));if(!$st||!canSelfAttend($st['role'])||!preg_match('/^[\p{L}\p{M}\x{200c} -]{3,100}$/u',$name)||!preg_match('/\p{L}.* .*\p{L}/u',$name)){$this->say($u,'⚠️ نام کامل معتبر وارد کنید.');return;}$this->q('UPDATE users SET name=? WHERE id=?',[$name,$st['id']]);if($name!==$st['name'])$this->recheckIdentity($st['id']);$this->state($u,null);$this->say($u,'✅ نام اصلاح شد. سوابق قبلی بدون تغییر باقی ماند.');$this->audit($u,'اصلاح نام دانشجو',$st['name'].' → '.$name.' | '.$st['id']);return;
+   case 'manual':if(!$admin)break;[$id,$op]=explode(':',$u['state_data']);$sid=faDigits($text);$st=ctype_digit($sid)?$this->user($sid):null;$s=$this->session((int)$id);if(!$st||!canSelfAttend($st['role'])||!$st['name']||!$s||$s['status']==='cancelled'){$this->say($u,'⚠️ دانشجو یا جلسه معتبر نیست.');return;}if($op==='add'&&!profileComplete($st)){$this->say($u,'⚠️ دانشجو ابتدا باید شماره دانشجویی خود را تکمیل کند.');return;}if($op==='add'&&strtotime($s['starts'])-((int)$this->val('attendance_before'))*60>time()){$this->say($u,'⏳ هنوز زمان ثبت حضور این جلسه نرسیده است.');return;}if($op==='add')$changed=$this->q("INSERT IGNORE INTO attendance(session_id,user_id,name,student_number,recorded_at,method) VALUES(?,?,?,?,?,'manual')",[$id,$st['id'],$st['name'],$st['student_number'],now()])->rowCount();else $changed=$this->q('DELETE FROM attendance WHERE session_id=? AND user_id=?',[$id,$st['id']])->rowCount();
+    if($changed&&$op==='remove')$this->q("UPDATE outbox SET status='skipped' WHERE kind='attendance' AND session_id=? AND chat_id=? AND status='pending'",[$id,$st['id']]);
+    $this->state($u,null);$this->say($u,$changed?'✅ تغییر ثبت شد.':'ℹ️ تغییری انجام نشد.');if($changed)$this->audit($u,$op==='add'?'ثبت دستی حضور':'حذف دستی حضور',$st['name'].' | '.labelSession($s));return;
+  }
+  if($u['role']==='student'&&!profileComplete($u)){$this->beginProfile($u);}else $this->say($u,'ℹ️ یکی از گزینه‌های منو را انتخاب کنید.',$this->menu($u['role']));
+ }
+ public function update(array $update): void {
+  if(!isset($update['update_id']))return;$m=$update['message']??null;$cb=$update['callback_query']??null;$from=$m['from']??$cb['from']??null;$chat=$m['chat']??$cb['message']['chat']??null;if(!$from||!$chat||$chat['type']!=='private'||!empty($from['is_bot']))return;$id=(string)$from['id'];
+  if(!ctype_digit($id)||$id!==(string)$chat['id']||($m&&$cb))return;
+  $this->actor=$id;
+  $this->event='update:'.$update['update_id'];$this->seq=0;
+  if((int)$this->one("SELECT GET_LOCK('attendance_state',10) AS l")['l']!==1)throw new RuntimeException('Busy');
+  try{$this->db->beginTransaction();if(!$this->q('INSERT IGNORE INTO processed_updates(id,created_at) VALUES(?,?)',[$update['update_id'],now()])->rowCount()){$this->db->commit();return;}
+   $role=$this->role($id);$this->q('INSERT IGNORE INTO users(id,chat_id,role,created_at) VALUES(?,?,?,?)',[$id,$chat['id'],$role,now()]);$u=$this->user($id);
+   if((string)$u['chat_id']!==$id)throw new RuntimeException('Invalid private chat mapping');
+   if($role!=='student'&&$u['role']!==$role||$role==='student'&&in_array($u['role'],['owner','observer'],true)){$this->q('UPDATE users SET role=?,state=NULL,state_data=NULL WHERE id=?',[$role,$id]);$u=$this->user($id);}
+   if($u['state']!==null){
+    $expires=(int)($this->one('SELECT v FROM settings WHERE k=?',['step_until:'.$id])['v']??0);
+    if($expires<=time()){
+     $this->state($u,null);
+     $u=$this->user($id);
+     if(!$cb&&!str_starts_with(trim($m['text']??''),'/')){
+      $this->say($u,'⌛ مهلت مرحله قبلی تمام شد. دوباره از منو شروع کنید.',$this->menu($u['role']));
+      $this->db->commit();
+      return;
+     }
+    }
+   }
+   if($cb)$this->callback($u,(string)($cb['data']??''));elseif(isset($m['text']))$this->text($u,trim($m['text']));$this->db->commit();
+  }catch(Throwable $e){if($this->db->inTransaction())$this->db->rollBack();throw $e;}finally{$this->q("SELECT RELEASE_LOCK('attendance_state')");}
+  if($cb)$this->api('answerCallbackQuery',['callback_query_id'=>$cb['id']]);
+  if(isset($m['text'])&&(preg_match('/^\/start(?:\s|$)/',$m['text'])||$m['text']==='/menu')){$fresh=$this->user($id);$commands=[['command'=>'menu','description'=>'منوی اصلی'],['command'=>'start','description'=>'شروع']];$this->api('setMyCommands',['commands'=>$commands,'scope'=>['type'=>'chat','chat_id'=>$chat['id']]]);}
+ }
+ public function cron(): bool {
+  if((int)$this->one("SELECT GET_LOCK('attendance_state',10) AS l")['l']!==1)return false;$this->actor=null;$this->event='cron:'.date('YmdHi');$this->seq=0;
+  try{$this->db->beginTransaction();
+   $this->q("DELETE FROM outbox WHERE status='pending' AND kind IN ('prompt','reminder','end') AND payload NOT LIKE '%\"_delivery\"%'");
+   $this->generate();$tomorrow=date('Y-m-d',strtotime('+1 day'));$today=date('Y-m-d');$t=time();$admins=$this->admins();
+   foreach($this->all("SELECT * FROM sessions WHERE starts>=? AND starts<? AND status='scheduled'",[date('Y-m-d 00:00:00',strtotime('-1 day')),date('Y-m-d 00:00:00',strtotime('+2 days'))]) as $s){$id=(int)$s['id'];$start=strtotime($s['starts']);$end=strtotime($s['ends']);$label=labelSession($s);$date=substr($s['starts'],0,10);
+    if($date===$tomorrow&&date('H:i')>=$this->val('cancel_prompt_time')&&$s['decision']===null)foreach($admins as $a)$this->queue($a['id'],"📅 فردا کلاس دارید.\n$label\nآیا کلاس لغو شود؟ در صورت عدم پاسخ، کلاس برگزار می‌شود.",$this->kb([[['✅ برگزار می‌شود',"dec:$id:hold"],['❌ لغو کلاس',"dec:$id:cancel"]]]),"prompt:$id:{$a['id']}",$id,'prompt');
+    if($this->val('reminder_enabled')==='1'&&$t>=$start-(int)$this->val('reminder_minutes')*60&&$t<$start+((int)$this->val('reminder_minutes')===0?60:0)){foreach($this->reminderRecipients() as $st){
+     $this->queue($st['id'],"🔔 یادآوری کلاس\n$label",null,"reminder:$id:{$st['id']}",$id,'reminder');
+    }}
+    if($this->val('auto_report')==='1'&&$t>=$end&&$t<$end+86400){$n=$this->one('SELECT COUNT(*) n FROM attendance WHERE session_id=?',[$id])['n'];foreach($admins as $a)$this->queue($a['id'],"📊 گزارش پایان کلاس\n$label\n✅ تعداد حاضرین: $n",$this->kb([[['📋 خروجی ساده',"rep:$id:simple"],['📑 خروجی کامل',"rep:$id:detail"]]]),"end:$id:{$a['id']}",$id,'end');}
+   }$this->db->commit();return true;
+  }catch(Throwable $e){if($this->db->inTransaction())$this->db->rollBack();throw $e;}finally{$this->q("SELECT RELEASE_LOCK('attendance_state')");}
+ }
+}

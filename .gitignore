@@ -1,0 +1,15 @@
+/app/config.php
+/app/install-key.php
+/app/panel-key.php
+/app/*.lock
+/app/.setup-*
+.env
+.env.*
+!.env.example
+*.log
+*.zip
+*.bak
+*.sql.gz
+*.sqlite*
+/vendor/
+/dist/

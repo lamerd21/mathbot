@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>راهنمای ادمین | مث‌بات</title>
+<style>
+*{box-sizing:border-box}body{max-width:870px;margin:auto;background:#f2f6f7;color:#19354b;padding:18px;font:16px/2 Tahoma,Arial,sans-serif}
+header,section{padding:clamp(16px,4vw,32px);border-radius:22px;margin:16px 0;background:white;break-inside:avoid}
+header{background:#11354b;color:white}header small{color:#a7f3dc}h1,h2,p{margin:0 0 12px}h2{font-size:20px;color:#07695e}aside,output{display:block;background:#e1f7f0;padding:14px;border-radius:12px}
+a{color:inherit}nav{display:flex;gap:14px;flex-wrap:wrap}code{direction:ltr;display:inline-block;background:#163b50;color:white;padding:2px 9px;border-radius:6px;user-select:all;max-width:100%}
+form{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+input,button{padding:8px;font:inherit;border:1px solid #adc7ce;border-radius:10px}input{direction:ltr;width:100%}button{background:#087868;color:white;cursor:pointer}output,button{grid-column:1/-1}
+@media print{body,header,header small,code{background:white;color:black}nav,button{display:none}section{padding:4px}body{font-size:12pt}}
+</style>
+</head>
+<body>
+<header><small>مث‌بات / نسخه ۱.۳.۴ / ساعت ایران</small><h1>راهنمای ادمین</h1>
+<nav><a href="#time">مهلت حضور</a><a href="#class">برنامه کلاس</a><a href="#manual">ثبت دستی</a><a href="#people">دانشجویان</a><a href="#reports">گزارش‌ها</a><a href="#help">رفع اشکال</a></nav></header>
+<section><h2>شروع کار</h2>لینک خصوصی دعوت را با حساب درست باز کنید و Start بزنید. لینک یک‌بارمصرف است و ۲۴ ساعت اعتبار دارد. اگر از قبل ادمین هستید در گفت‌وگوی خصوصی ربات <code>/start</code> بفرستید. برای بازگشت به منو <code>/menu</code> و برای لغو مرحله فعلی <code>/cancel</code> را بفرستید. هر مرحله ورود اطلاعات ۱۵ دقیقه مهلت دارد.</section>
+<section id="time"><h2>مهلت ثبت حضور</h2>
+<p>در «تنظیمات»، هر دو گزینه «قبل از شروع» و «بعد از شروع» از ساعت شروع محاسبه می‌شوند. ثبت حضور حداکثر تا پایان کلاس باز است. تنظیمات برای همه کلاس‌ها مشترک‌اند.</p>
+<aside>کلاس یکشنبه ۲۳:۴۲ تا ۲۳:۵۷ فقط ۱۵ دقیقه طول می‌کشد. اگر «بعد از شروع» روی ۱۰ باشد، ساعت ۲۳:۵۲ مهلت تمام می‌شود. برای باز ماندن حضور تا پایان کلاس، ۱۵ یا بیشتر وارد کنید.</aside>
+<p>این محاسبه‌گر تنظیم ربات را تغییر نمی‌دهد. ساعت بررسی مربوط به ابتدای دقیقه در روز برگزاری است.</p>
+<form id="windowForm">
+<label>شروع کلاس<input name="from" type="time" value="23:42" required></label>
+<label>پایان کلاس<input name="until" type="time" value="23:57" required></label>
+<label>دقایق قبل<input name="lead" type="number" min="0" max="720" value="10" required></label>
+<label>دقایق بعد<input name="after" type="number" min="1" max="720" value="10" required></label>
+<label>دقایق یادآوری<input name="remind" type="number" min="0" max="720" value="10" required></label>
+<label>ساعت بررسی<input name="check" type="time" value="23:54" required></label>
+<button>محاسبه زمان حضور</button><output aria-live="polite"></output>
+</form>
+<p>برای فعال بودن دکمه حضور هنگام رسیدن یادآوری، «قبل از شروع» را حداقل برابر «دقایق یادآوری» بگذارید. عدد صفر برای یادآوری یعنی هنگام شروع کلاس. کلید تغییر وضعیت یادآوری را هم بررسی کنید.</p>
+</section>
+<section id="class"><h2>برنامه هفتگی یا لغو یک جلسه</h2>
+<p>در «برنامه هفتگی» و سپس «افزودن کلاس»، شماره روز، ساعت شروع و پایان را در یک پیام بفرستید. شنبه ۰، یکشنبه ۱، دوشنبه ۲، سه‌شنبه ۳، چهارشنبه ۴، پنجشنبه ۵ و جمعه ۶ است. برای یکشنبه مثلاً <code>1 10:00 12:00</code> بفرستید.</p>
+<p>پایان باید در همان روز و بعد از شروع باشد. زمان‌ها نباید هم‌پوشانی داشته باشند. حذف برنامه تمام جلسات آینده آن را لغو می‌کند.</p>
+<p>برای یک جلسه از «مدیریت کلاس‌ها» تاریخ دقیق را انتخاب کنید و «لغو» یا «برگزاری» را بزنید. تا پیش از شروع امکان تغییر تصمیم وجود دارد. تغییر وضعیت به دانشجویان اطلاع داده می‌شود. روز قبل در «ساعت پرسش» تنظیم‌شده ربات درباره جلسه بدون تصمیم سؤال می‌کند. اگر پاسخی ندهید کلاس برقرار می‌ماند.</p></section>
+<section id="manual"><h2>حضور شخصی و دستی</h2>
+<p>برای خودتان «ثبت حضور خودم» را بزنید و در صورت درخواست، مشخصات را کامل کنید. اگر فقط پیام تکمیل پروفایل آمد، دوباره ثبت حضور را بزنید. هر حساب در هر جلسه یک حضور دارد.</p>
+<p>برای دانشجو از «دانشجویان» شناسه عددی تلگرام را بردارید. از «حضور و غیاب» یا برای جلسه گذشته از «گزارش‌ها» جلسه را انتخاب کنید. «ثبت دستی» یا «حذف دستی» را بزنید و شناسه تلگرام را بفرستید. برای جلسه لغوشده ثبت دستی ممکن نیست. زمان ثبت دستی، زمان اقدام شماست.</p></section>
+<section id="people"><h2>مشخصات و حساب‌های مشابه</h2>
+<p>تا وقتی مهلت باز است، دانشجو می‌تواند وسط کلاس ثبت‌نام کند و حضور بزند. در «دانشجویان» برای «اصلاح نام و نام خانوادگی» ابتدا شناسه تلگرام و در پیام بعد نام کامل را بفرستید. برای «اصلاح شماره دانشجویی» شناسه تلگرام و شماره جدید را با فاصله در یک پیام بفرستید. نمونه ساختگی <code>123456789 0040261</code></p>
+<p>اصلاحات برای حضورهای بعدی است. در «اسامی مشابه»، شناسه‌ها و شماره‌ها را مقایسه کنید. پس از اطمینان «تکراری است» یا «متفاوت هستند» را بزنید. اگر تردید دارید پرونده را باز بگذارید. تصمیم از همان دکمه قابل بازنویسی نیست.</p></section>
+<section id="reports"><h2>گزارش پایان کلاس</h2>از «گزارش‌ها» تاریخ و ساعت را انتخاب کنید. خروجی ساده شماره دانشجویی، نام و ساعت ثبت را دارد. خروجی کامل تعداد، ثبت دستی و هشدار تکراری بودن تأییدشده تا پایان جلسه را هم نشان می‌دهد. بعد از اصلاح دستی گزارش تازه بگیرید. گزارش خودکار تعداد حاضرین را می‌توان از «تنظیمات» فعال کرد. گزارش‌ها را خصوصی نگه دارید.</section>
+<section id="help"><h2>اگر «ثبت حضور فعال نیست» دیدید</h2>تاریخ، ساعت ایران، وضعیت لغو و مهلت «بعد از شروع» را بررسی کنید. ربات سقف ۱۵ نفر ندارد. اگر کلاس ادامه دارد و مهلت را اصلاح کردید، از دانشجو بخواهید دوباره تلاش کند. اگر کلاس تمام شده، پس از تأیید حضور از ثبت دستی استفاده کنید. اگر دکمه معطل ماند ابتدا گزارش را ببینید. در صورت تکرار، ساعت دقیق، جلسه و متن خطا را برای مسئول ربات بفرستید.</section>
+<button onclick="window.print()">چاپ یا ذخیره PDF</button>
+<script>
+const form = document.getElementById('windowForm');
+const output = form.querySelector('output');
+function clock(t) {
+  const d = new Date((t+1440)*60000);
+  return d.toISOString().slice(11,16)+(t<0?' (روز قبل)':'');
+}
+function calculate() {
+  const num = k => form.elements.namedItem(k).valueAsNumber;
+  const time = k => num(k)/60000;
+  const start = time('from'), end = time('until');
+  if (!form.checkValidity() || end <= start) {
+    output.textContent = 'بازه زمانی یا اعداد را اصلاح کنید.';
+    return;
+  }
+  const open = start-num('lead'), close = Math.min(end,start+num('after'));
+  const check = time('check');
+  const state = check >= open && check <= close ? 'باز' : 'بسته';
+  output.textContent = 'مهلت حضور از '+clock(open)+' تا '+clock(close)+' است. در زمان بررسی، ثبت حضور '+state+' است. زمان هدف یادآوری '+clock(start-num('remind'))+' است.';
+}
+form.onsubmit = e => { e.preventDefault(); calculate(); };
+form.oninput = calculate;
+calculate();
+</script>
+</body></html>
