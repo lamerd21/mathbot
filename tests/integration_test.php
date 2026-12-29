@@ -157,3 +157,6 @@ $error = null;
 verify($result['uncertain']===1 && $bot->queueSummary()['uncertain']===1 && $bot->flush()['sent']===0,'ambiguous delivery not retried');
 
 require __DIR__.'/groups_test.php';
+require __DIR__.'/school_test.php';
+require __DIR__.'/lessons_test.php';
+require __DIR__.'/panel_test.php';

@@ -13,3 +13,5 @@
 *.sqlite*
 /vendor/
 /dist/
+
+/app/private-backups/

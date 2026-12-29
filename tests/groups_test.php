@@ -11,6 +11,17 @@ $register=function (int $id,string $code,string $name,?string $number=null) use 
     $request($id,$name);
     if ($number!==null) $request($id,$number);
 };
+$choose=function(int $id,string $button,string $name='درس نمونه')use($click,$last,$request){
+    $click($id,$button);
+    $menu=$last($id)['reply_markup']['inline_keyboard'];
+    $pick=end($menu)[0];
+    if($pick['text']!=='➕ افزودن درس')throw new RuntimeException('Last lesson button');
+    foreach($menu as $row){
+        if($row[0]['text']===$name){$click($id,$row[0]['callback_data']);return;}
+    }
+    $click($id,$pick['callback_data']);
+    $request($id,$name);
+};
 foreach ([101,102] as $admin) {
     $request($admin,'/start');
     verify($user($admin)['state']==='role' && str_contains($last($admin)['text'],'ادمین'),'choose student or admin on first start');
@@ -24,8 +35,8 @@ $codeB=$scalar("SELECT join_code FROM class_groups WHERE id=$b");
 verify($a!==$b&&$a>1&&$b>1&&strlen($codeA)===12&&$codeA!==$codeB,'isolated groups with unique join codes');
 $click(101,'examples');
 verify(count($last(101)['reply_markup']['inline_keyboard'])===3&&!$scalar("SELECT COUNT(*) FROM schedule WHERE group_id=$a"),'sample classes are opt in');
-$click(101,'example:0');
-$click(102,'sa');
+$choose(101,'example:0');
+$choose(102,'sa');
 $click(102,'day:1');
 $request(102,'۱۰:۰۰');
 $request(102,'۰۹:۰۰');
@@ -37,7 +48,7 @@ verify($slotA&&$slotB&&$slotA!==$slotB,'same time in two groups via template and
 [$defaults,$groups]=$bot->quotas();
 verify($defaults['limit_active']===7&&$defaults['limit_weekly']===30&&$groups[$a]['weekly_count']==1,'default quotas and usage');
 $bot->manageAdmins('limits','0','۱','۲');
-$click(101,'example:1');
+$choose(101,'example:1');
 verify(str_contains($last(101)['text'],'فعال')&&$bot->quotas()[1][$a]['weekly_count']==1,'global active cap');
 $click(102,"sdc:$slotA");
 verify($scalar("SELECT active FROM schedule WHERE id=$slotA")==1,'forged deletion blocked');
@@ -48,22 +59,22 @@ $click(101,"dec:$future:cancel");
 $click(101,"sdc:$slotA");
 $request(101,'❌ مدیریت کلاس‌ها');
 verify(!isset($last(101)['reply_markup'])&&$scalar("SELECT decision FROM sessions WHERE id=$future")==='removed','removed classes hidden including previously cancelled sessions');
-$click(101,'example:0');
+$choose(101,'example:0');
 $click(101,"sdc:$slotA");
-$click(101,'example:1');
+$choose(101,'example:1');
 verify($bot->quotas()[1][$a]['weekly_count']==2&&$bot->quotas()[1][$a]['active_count']==0&&str_contains($last(101)['text'],'این هفته'),'reactivation consumes quota and deletion does not refund');
 $db->exec("UPDATE class_creations SET created_at=DATE_SUB(created_at,INTERVAL 7 DAY) WHERE group_id=$a");
-$click(101,'sa');
+$choose(101,'sa');
 $request(101,'1 10:00 12:00');
 verify($bot->quotas()[1][$a]['weekly_count']==1,'previous week ignored and compact input supported');
 $bot->manageAdmins('limits',(string)$a,'2','4');
-$click(101,'example:1');
-$click(101,'example:2');
+$choose(101,'example:1');
+$choose(101,'example:2');
 verify($bot->quotas()[1][$a]['active_count']==2&&$bot->quotas()[1][$b]['active_limit']===null,'individual overrides');
 $bot->manageAdmins('reset_limits',(string)$a);
 verify($bot->quotas()[1][$a]['active_limit']===null&&$bot->quotas()[1][$a]['active_count']==2,'lower ceiling retains existing slots');
 $bot->manageAdmins('limits','0','7','30');
-$click(101,'example:0');
+$choose(101,'example:0');
 verify($bot->quotas()[1][$a]['weekly_count']==2,'overlap does not consume quota');
 $click(101,'set:require_number');
 $request(201,'/start');
@@ -158,6 +169,8 @@ $db->exec("INSERT INTO attendance(session_id,user_id,name,student_number,recorde
 $db->exec("UPDATE schedule SET active=0 WHERE id=2");
 $db->exec("INSERT INTO sessions(schedule_id,starts,ends,status,decision) VALUES(2,'2099-01-01 10:00','2099-01-01 12:00','cancelled','cancel')");
 $db->exec(file_get_contents(__DIR__.'/../app/migrations/1.3.4-to-1.4.0.sql'));
+require_once __DIR__.'/../app/upgrade.php';
+upgradeDatabase($db);
 verify($scalar('SELECT decision FROM sessions WHERE schedule_id=2')==='removed','previously deleted slots also disappear after upgrade');
 $request(8,'🔑 کد گروه');
 $request(9,'📊 سوابق من');
@@ -168,7 +181,7 @@ verify($user(9)['state']===null&&$user(9)['current_group']==1&&$scalar('SELECT C
 $panel=dirname($argv[1]).'/panel';
 mkdir($panel.'/app',0700,true);
 mkdir($panel.'/public',0700);
-foreach(['app/bootstrap.php','app/core.php','app/bot.php','app/groups.php','public/admin.php'] as $file){
+foreach(['app/bootstrap.php','app/core.php','app/bot.php','app/groups.php','app/membership.php','app/lessons.php','app/school.php','app/workers.php','app/records.php','app/xlsx.php','app/upgrade.php','public/admin.php'] as $file){
     copy(__DIR__.'/../'.$file,$panel.'/'.$file);
 }
 $dummy=bin2hex(random_bytes(32));

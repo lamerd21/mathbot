@@ -37,4 +37,4 @@ Use the [release package](https://github.com/lamerd21/mathbot/releases) or a che
 | Change a feature or run tests | [Contributing](CONTRIBUTING.md) |
 | Handle secrets or student data | [Security and privacy](SECURITY.md) |
 
-Attendance, student numbers, Telegram IDs and administrative activity are stored in the database. Keep backups private and explain data collection to participants before registration. Text reports can be copied from Telegram. There is no spreadsheet export in 1.4.0.
+Attendance, student numbers, Telegram IDs and administrative activity are stored in the database. Keep backups private and explain data collection to participants before registration. Text reports can be copied from Telegram. Version 2.0.0 includes XLSX reports for sessions, lessons and terms. A single group code includes future classes. Lesson settings apply across weekly times in the same term and default to one warning after two absences. See [the upgrade checklist](docs/upgrade-2.0.0.fa.md) before deploying.

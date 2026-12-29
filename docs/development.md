@@ -25,6 +25,8 @@ Run the script as an ordinary user. It lints the PHP source and runs the two uni
 | [groups](../tests/groups_test.php) | Membership, quotas, notices, profile isolation, session removal, migration from 1.3.4 |
 | [integration](../tests/integration_test.php) | Real SQL and synthetic Telegram updates, roles, attendance, Cron, retries, revocation and expiry |
 
+The integration suite also runs the lesson, school and panel suites. They verify membership scope, shared lesson settings, Excel payloads, corrections, notifications, migrations, backup restore and Cron credentials. Run `MATHBOT_LOAD=1 bash scripts/test.sh` for batches of 100, 500 and 1,000 check-ins across 12 PHP processes with synthetic Telegram responses.
+
 ## Make a change
 
 1. Reproduce the behavior with a small test. For a callback, use the integration fixture's request helper and pass true for the button parameter. Use synthetic IDs and names.

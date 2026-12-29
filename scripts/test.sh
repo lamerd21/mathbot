@@ -29,6 +29,7 @@ pid=$!
 for i in {1..100}; do
   if "$base/bin/mariadb" --no-defaults --socket="$dir/db.sock" -uroot -e 'SELECT 1' &>/dev/null; then
     "$php_bin" tests/integration_test.php "$dir/db.sock"
+    if [[ ${MATHBOT_LOAD:-0} == 1 ]]; then "$php_bin" tests/load_test.php "$dir/db.sock"; fi
     exit 0
   fi
   kill -0 "$pid" 2>/dev/null || break

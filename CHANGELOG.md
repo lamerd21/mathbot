@@ -2,6 +2,13 @@
 
 This summary covers the uploaded base and upgrade packages. Git history starts with the import. The earlier versions below describe application changes.
 
+## 2.0.0
+
+- Organize multiple class times under each lesson with one group code, enrollment moderation and group notifications.
+- Add an academic calendar, one-off meetings, per-lesson late and absence rules, correction requests and XLSX reports.
+- Add the owner dashboard, message and complaint history, admin suspension, backups and database upgrades.
+- Partition Cron work and check delivery health. Isolate direct student check-ins from the conversation lock.
+
 ## 1.4.0
 
 - Add self-service administrator groups, multi-group student membership, isolated schedules and configurable student numbers.
