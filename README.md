@@ -1,6 +1,6 @@
 # Mathbot · Telegram attendance for Persian-speaking classes
 
-[راهنمای فارسی](README.fa.md) · [Installation](docs/installation.md) · [Development](docs/development.md) · [Architecture](docs/architecture.md) · [Changes](CHANGELOG.md)
+[راهنمای فارسی](README.fa.md) · [Installation](docs/installation.md) · [Development](docs/development.md) · [Architecture](docs/architecture.md) · [Changes](CHANGELOG.md) · [Single-page flowchart (Persian PDF)](docs/mathbot-flowchart-2.0.0-fa.pdf)
 
 Mathbot runs independent weekly timetables. New administrators create a group at first login. Students can join several groups using separate codes. Students register in a private Telegram chat and check in during a configurable window. Administrators schedule classes, cancel individual meetings, correct attendance and review possible duplicate identities. Administrators choose whether student numbers are mandatory and can preview and send notices to their students. The owner manages trusted invitations for the original group and sets global or group-specific limits through an HTTPS page. Each group defaults to 7 active slots and 30 creations per week. Deleting a slot does not restore weekly quota. Observers receive a read-only activity feed.
 
