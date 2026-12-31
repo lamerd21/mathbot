@@ -16,6 +16,12 @@
 
 Back up the files and database. Pause Cron and drain in-flight requests before replacing files. Keep `config.php`, `panel-key.php`, and `installed.lock` in the private app directory. Do not run the new installation wizard on an existing database.
 
+**1.3.4 or 1.4.0 to 2.0.0** — Follow [the deployment checklist](upgrade-2.0.0.fa.md). With Cron and webhooks paused, install all runtime PHP files and bundled migrations, preserve keys and configuration, and open the authenticated admin page. Confirm the detected version and use the panel upgrade once. It writes an additional SQL snapshot before applying DDL. Keep your own offline copy too. Never import schema.sql into an existing installation. Run one authenticated request per enabled Cron partition every minute. The legacy URL serves partition 1. The optional watch URL should run independently.
+
+**Historical step only, 1.3.4 to 1.4.0** — Pause webhook and panel traffic as well as Cron. Import [the migration](../app/migrations/1.3.4-to-1.4.0.sql) exactly once in phpMyAdmin. Deploy `app/groups.php`, `app/bot.php` and `public/admin.php`, then resume traffic. Existing users and schedules belong to group 1. Incomplete steps are cleared. The weekly counter starts at migration. See [Persian instructions](upgrade-1.4.0.fa.md).
+
+For older versions use the 1.3.4 release files for this intermediate step first.
+
 | Installed version | Steps to reach 1.3.4 |
 | --- | --- |
 | 1.3.1 through 1.3.3 | Replace `app/bot.php`, `app/bootstrap.php` and `public/cron.php`. No schema change. |

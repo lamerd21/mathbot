@@ -2,6 +2,21 @@
 
 This summary covers the uploaded base and upgrade packages. Git history starts with the import. The earlier versions below describe application changes.
 
+## 2.0.0
+
+- Organize multiple class times under each lesson with one group code, enrollment moderation and group notifications.
+- Add an academic calendar, one-off meetings, per-lesson late and absence rules, correction requests and XLSX reports.
+- Add the owner dashboard, message and complaint history, admin suspension, backups and database upgrades.
+- Partition Cron work and check delivery health. Isolate direct student check-ins from the conversation lock.
+
+## 1.4.0
+
+- Add self-service administrator groups, multi-group student membership, isolated schedules and configurable student numbers.
+- Add weekly and active limits to the web panel and group usage counters in Telegram.
+- Add administrator broadcasts with a preview, attribution and recipient checks.
+- Add sample times, guided class entry and hide removed sessions from upcoming classes.
+- Migrate the original timetable, users and records to group 1. See [upgrade instructions](docs/installation.md#upgrades).
+
 ## 1.3.4
 
 - Bind check-in receipts to active attendance records and use historical student information.
